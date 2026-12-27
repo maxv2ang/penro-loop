@@ -190,7 +190,7 @@ for (const modern of [true, false])
     assert.equal(Object.getOwnPropertyDescriptor(tool, 'parameters')?.get, undefined);
     assert.equal(tool.name, 'penro_context');
     assert.doesNotMatch(JSON.stringify(tool.parameters), /"(oneOf|const|not)":/);
-    assert.deepEqual(tool.parameters.properties.changes.items.properties.text, {
+    assert.deepEqual(tool.parameters.properties.changes.anyOf[0].items.properties.text, {
       anyOf: [{ type: 'string', minLength: 1 }, { type: 'null' }],
     });
     for (const [invalid, pattern] of [
@@ -256,8 +256,8 @@ for (const modern of [true, false])
     assert.equal(core.status().policy_core, 'paper-v1');
     assert.equal(tool.parameters, registered);
     for (const field of ['correction', 'override']) {
-      const item = registered.properties.changes.items;
-      assert.equal(item.properties[field].type, 'boolean');
+      const item = registered.properties.changes.anyOf[0].items;
+      assert.deepEqual(item.properties[field].anyOf, [{ type: 'boolean' }, { type: 'null' }]);
       assert.ok(!item.required.includes(field));
       const change = { start_id: core.view()[0].id, text: 'new', [field]: true };
       messages.push({ role: 'assistant', content: [{ type: 'toolCall', id: field, name: tool.name,
@@ -761,4 +761,20 @@ test('Pi penro_context accepts strict-schema empty placeholders and false/null o
     assert.equal(replaceArgs.queries, queries);
     messages.push({ role: 'toolResult', toolCallId: callId, content: res.content });
   }
+
+  // Inherited prototype properties for active payloads must never be read by the adapter.
+  await assert.rejects(
+    registeredTool.execute('inh-find', Object.assign(Object.create({ queries: ['Current task'] }), { action: 'find' }), null, null, ctx),
+    /Supply 1–8 nonempty literal search phrases/,
+  );
+  await assert.rejects(
+    registeredTool.execute(
+      'inh-replace',
+      Object.assign(Object.create({ changes: [{ start_id: core.view()[0].id, text: 'leaked' }] }), { action: 'replace' }),
+      null,
+      null,
+      ctx,
+    ),
+    /No selected changes/,
+  );
 });

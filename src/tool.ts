@@ -1,35 +1,40 @@
 const id = { type: 'string', pattern: '^[rx][0-9]{6,}$' };
 const string = { type: 'string', minLength: 1 };
+const nullable = (inner: Record<string, unknown>, description?: string) => ({
+  anyOf: [inner, { type: 'null' }],
+  ...(description ? { description } : {}),
+});
 function object(properties: Record<string, unknown>, required: string[]) {
   return { type: 'object', properties, required, additionalProperties: false };
 }
 const correctionFields = {
-  correction: { type: 'boolean', description: 'Omit unless experimental preset. Append a factual correction to one summary at the tail.' },
-  override: { type: 'boolean', description: 'Omit unless experimental preset. Permit a non-shrinking in-place summary rewrite.' },
+  correction: nullable(
+    { type: 'boolean' },
+    'Omit unless experimental preset. Append a factual correction to one summary at the tail.',
+  ),
+  override: nullable(
+    { type: 'boolean' },
+    'Omit unless experimental preset. Permit a non-shrinking in-place summary rewrite.',
+  ),
 };
 function schema() {
   const fields = {
     start_id: id,
-    end_id: id,
-    text: { anyOf: [string, { type: 'null' }] },
+    end_id: nullable(id),
+    text: nullable(string),
     ...correctionFields,
   };
   return object(
     {
       action: { type: 'string', enum: ['find', 'replace'] },
-      queries: {
-        type: 'array',
-        minItems: 1,
-        maxItems: 8,
-        items: string,
-        description: 'For action="find" only. Omit this field when action="replace".',
-      },
-      changes: {
-        type: 'array',
-        minItems: 1,
-        items: object(fields, ['start_id', 'text']),
-        description: 'For action="replace" only. Omit this field when action="find".',
-      },
+      queries: nullable(
+        { type: 'array', maxItems: 8, items: string },
+        'For action="find" only. Omit this field when action="replace".',
+      ),
+      changes: nullable(
+        { type: 'array', items: object(fields, ['start_id', 'text']) },
+        'For action="replace" only. Omit this field when action="find".',
+      ),
     },
     ['action'],
   );
@@ -53,8 +58,12 @@ function isEmptyDirectionalField(value: unknown): boolean {
   return value === undefined || value === null || (Array.isArray(value) && value.length === 0);
 }
 
-/** Validate shared `penro_context` envelope & mutually exclusive fields across host adapters. */
-export function validatePenroContextArgs(args: unknown): 'find' | 'replace' {
+export type ParsedPenroContextArgs =
+  | { readonly action: 'find'; readonly queries: unknown }
+  | { readonly action: 'replace'; readonly changes: unknown };
+
+/** Validate & extract own-property `penro_context` payload across host adapters without mutating `args`. */
+export function parsePenroContextArgs(args: unknown): ParsedPenroContextArgs {
   if (!isRecord(args)) {
     throw Error('Invalid penro_context arguments: expected an object with action ("find" or "replace").');
   }
@@ -74,13 +83,19 @@ export function validatePenroContextArgs(args: unknown): 'find' | 'replace' {
   }
   const [needed, extra] =
     action === 'find' ? (['queries', 'changes'] as const) : (['changes', 'queries'] as const);
+  const neededVal = own(args, needed);
   if (!isEmptyDirectionalField(own(args, extra))) {
-    if (isEmptyDirectionalField(own(args, needed))) {
+    if (isEmptyDirectionalField(neededVal)) {
       throw Error(`Invalid penro_context arguments: action="${action}" requires "${needed}", not "${extra}".`);
     }
     throw Error(
       `Invalid penro_context arguments: omit "${extra}" when action is "${action}" (pass only action and ${needed}).`,
     );
   }
-  return action;
+  return action === 'find' ? { action, queries: neededVal } : { action, changes: neededVal };
+}
+
+/** Validate shared `penro_context` envelope & mutually exclusive fields across host adapters. */
+export function validatePenroContextArgs(args: unknown): 'find' | 'replace' {
+  return parsePenroContextArgs(args).action;
 }

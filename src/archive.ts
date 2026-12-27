@@ -245,7 +245,9 @@ function normalizeChange(change: unknown, preset: Preset): NormalizedChange {
   const readExperimentalFlag = (field: 'correction' | 'override'): true | undefined => {
     const raw = own(change, field);
     if (raw === undefined || raw === null) return undefined;
-    if (typeof raw !== 'boolean') throw Error('Expected boolean correction or override');
+    if (typeof raw !== 'boolean') {
+      throw Error(`Invalid change: expected boolean "${field}" (got ${formatGot(raw)}).`);
+    }
     if (!raw) return undefined;
     if (preset !== 'experimental') {
       throw Error(

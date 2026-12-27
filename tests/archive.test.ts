@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { statSync, readlinkSync, symlinkSync, writeFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { PenroLoop, type Message, type Replacement } from '../src/spi.ts';
+import { tool } from '../src/tool.ts';
 import { recoverBody, readable } from '../src/structure-view.ts';
 import { session } from './session.ts';
 
@@ -133,8 +134,8 @@ test('replace normalizes false/null optional change fields without mutation and 
       [{ start_id: second[0].id, text: 'x', reason: 'cleanup' }, /Invalid change: unknown field\(s\) "reason" \(allowed: start_id, end_id, text/],
       [{ start_id: 'r12', text: 'x' }, /Invalid change: start_id must be a current ID such as r000123 \(got "r12"\)/],
       [{ start_id: second[0].id, end_id: 'r12', text: 'x' }, /Invalid change: end_id must be a current ID such as r000123 \(got "r12"\)/],
-      [{ start_id: second[0].id, text: 'x', correction: 'yes' }, /Expected boolean correction or override/],
-      [{ start_id: second[0].id, text: 'x', override: 1 }, /Expected boolean correction or override/],
+      [{ start_id: second[0].id, text: 'x', correction: 'yes' }, /Invalid change: expected boolean "correction" \(got "yes"\)/],
+      [{ start_id: second[0].id, text: 'x', override: 1 }, /Invalid change: expected boolean "override" \(got 1\)/],
     ] as const) assert.throws(() => loop.replace([raw(bad)]), pattern);
 
     if (preset !== 'experimental') {
@@ -154,5 +155,71 @@ test('replace normalizes false/null optional change fields without mutation and 
       const rewritten = loop.replace([{ start_id: second[0].id, text: 'longer rewrite text', correction: false, override: true }]).messages;
       assert.match(rewritten[0].text!, /^longer rewrite text/);
     }
+  }
+});
+
+function matchesJsonSchema(schema: Record<string, unknown>, value: unknown): boolean {
+  if (Array.isArray(schema.anyOf)) {
+    return schema.anyOf.some((branch) => matchesJsonSchema(branch as Record<string, unknown>, value));
+  }
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return false;
+  switch (schema.type) {
+    case 'null':
+      return value === null;
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'string':
+      if (typeof value !== 'string') return false;
+      if (typeof schema.minLength === 'number' && value.length < schema.minLength) return false;
+      if (typeof schema.pattern === 'string' && !new RegExp(schema.pattern).test(value)) return false;
+      return true;
+    case 'array':
+      if (!Array.isArray(value)) return false;
+      if (typeof schema.minItems === 'number' && value.length < schema.minItems) return false;
+      if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) return false;
+      return !schema.items || value.every((item) => matchesJsonSchema(schema.items as Record<string, unknown>, item));
+    case 'object': {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+      const rec = value as Record<string, unknown>;
+      const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
+      if (Array.isArray(schema.required) && schema.required.some((k) => !Object.hasOwn(rec, k as string))) return false;
+      for (const [k, v] of Object.entries(rec)) {
+        if (!Object.hasOwn(props, k)) {
+          if (schema.additionalProperties === false) return false;
+          continue;
+        }
+        if (!matchesJsonSchema(props[k], v)) return false;
+      }
+      return true;
+    }
+    default:
+      return true;
+  }
+}
+
+test('penro_context JSON Schema accepts strict-schema placeholders and rejects invalid shapes', () => {
+  const schema = tool.schema as Record<string, unknown>;
+  for (const valid of [
+    { action: 'find', queries: ['needle'] },
+    { action: 'find', queries: ['needle'], changes: null },
+    { action: 'find', queries: ['needle'], changes: [] },
+    { action: 'replace', changes: [{ start_id: 'r000001', text: 'summary' }] },
+    { action: 'replace', queries: null, changes: [{ start_id: 'r000001', end_id: null, text: 'summary', correction: false, override: false }] },
+    { action: 'replace', queries: [], changes: [{ start_id: 'r000001', end_id: 'r000002', text: null, correction: null, override: null }] },
+  ]) {
+    assert.equal(matchesJsonSchema(schema, valid), true, `schema must accept ${JSON.stringify(valid)}`);
+  }
+  for (const invalid of [
+    { action: 'read', queries: ['x'] },
+    { action: 'find', queries: ['x'], extra: true },
+    { action: 'find', queries: [''] },
+    { action: 'find', queries: Array(9).fill('x') },
+    { action: 'replace', changes: [{ start_id: 'r12', text: 'x' }] },
+    { action: 'replace', changes: [{ start_id: 'r000001', end_id: 'r12', text: 'x' }] },
+    { action: 'replace', changes: [{ start_id: 'r000001', text: 'x', correction: 'yes' }] },
+    { action: 'replace', changes: [{ start_id: 'r000001', text: 'x', reason: 'extra' }] },
+    { action: 'replace', changes: [{ start_id: 'r000001' }] },
+  ]) {
+    assert.equal(matchesJsonSchema(schema, invalid), false, `schema must reject ${JSON.stringify(invalid)}`);
   }
 });

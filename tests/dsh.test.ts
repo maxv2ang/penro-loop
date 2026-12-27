@@ -985,7 +985,8 @@ test('DSH client script resets busy and guards stale actions across session swit
 test('DSH penro_context handles empty placeholders and reports actionable errors on conflicting args', async (t) => {
   const { workspace, directory } = tmpSession(t);
   const { ctx, tools, emitSync } = createFakeCordis();
-  createDshPlugin({ dshHome: directory }).apply(ctx);
+  let capturedCore: any;
+  createDshPlugin({ dshHome: directory, onCore: (core) => (capturedCore = core) }).apply(ctx);
   const penroTool = tools.get('penro_context')!;
   const session = new FakeDshSession('dsh-arg-check', workspace, (s, ev) => emitSync('session/event', s, ev));
   const agent = { session, options: { provider: 'mock', model: 'gpt-6-astra' } };
@@ -1004,12 +1005,34 @@ test('DSH penro_context handles empty placeholders and reports actionable errors
 
   session.append('user/message', userMsg('Analyze logs'), { surfaceOp: 'append' });
   session.append('assistant/message', { turn: 1, step: 1, message: assistantMsg([{ type: 'text', text: 'Verbose log output' }]) }, { surfaceOp: 'append' });
+  session.append('tool/result', { turn: 1, step: 2, message: toolResultMsg('orphan_call', 'orphan output') }, { surfaceOp: 'append' });
   session.append('user/message', userMsg('Continue'), { surfaceOp: 'append' });
+
   const lookup = await penroTool.execute({ action: 'find', queries: ['Verbose log output'], changes: [] }, { callId: 'dsh-find', agent });
   const targetId = lookup.text.match(/\b(r\d{6,})\b/)?.[1];
-  assert.ok(targetId);
+  const orphanId = capturedCore.view().find((n: any) => n.messages?.some((m: any) => m.resultFor === 'orphan_call'))?.id;
+  assert.ok(targetId && orphanId);
+
+  // Inherited prototype queries/changes must be ignored by DSH execute().
+  await assert.rejects(
+    penroTool.execute(Object.assign(Object.create({ queries: ['Verbose log output'] }), { action: 'find' }), { callId: 'inh-find', agent }),
+    /Supply 1–8 nonempty literal search phrases/,
+  );
+  await assert.rejects(
+    penroTool.execute(Object.assign(Object.create({ changes: [{ start_id: targetId, text: 'leaked' }] }), { action: 'replace' }), { callId: 'inh-replace', agent }),
+    /No selected changes/,
+  );
+
+  // Inherited end_id must be ignored by DSH preflightRequestedChanges (spanning into orphanId fails tool-pair closure).
   const callId = 'dsh-strict-replace';
-  const change = Object.freeze({ start_id: targetId, end_id: null, text: 'Logs summarized.', correction: false, override: false });
+  const change = Object.freeze(
+    Object.assign(Object.create({ end_id: orphanId }), {
+      start_id: targetId,
+      text: 'Logs summarized.',
+      correction: false,
+      override: false,
+    }),
+  );
   const replaceArgs = Object.freeze({ action: 'replace', queries: null, changes: Object.freeze([change]) });
   session.append(
     'assistant/message',
